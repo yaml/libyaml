@@ -384,7 +384,10 @@ yaml_parser_load_scalar(yaml_parser_t *parser, yaml_event_t *event,
     if (!tag || strcmp((char *)tag, "!") == 0) {
         yaml_free(tag);
         tag = yaml_strdup((yaml_char_t *)YAML_DEFAULT_SCALAR_TAG);
-        if (!tag) goto error;
+        if (!tag) {
+            parser->error = YAML_MEMORY_ERROR;
+            goto error;
+        }
     }
 
     SCALAR_NODE_INIT(node, tag, event->data.scalar.value,
@@ -429,7 +432,10 @@ yaml_parser_load_sequence(yaml_parser_t *parser, yaml_event_t *event,
     if (!tag || strcmp((char *)tag, "!") == 0) {
         yaml_free(tag);
         tag = yaml_strdup((yaml_char_t *)YAML_DEFAULT_SEQUENCE_TAG);
-        if (!tag) goto error;
+        if (!tag) {
+            parser->error = YAML_MEMORY_ERROR;
+            goto error;
+        }
     }
 
     if (!STACK_INIT(parser, items, yaml_node_item_t*)) goto error;
@@ -497,7 +503,10 @@ yaml_parser_load_mapping(yaml_parser_t *parser, yaml_event_t *event,
     if (!tag || strcmp((char *)tag, "!") == 0) {
         yaml_free(tag);
         tag = yaml_strdup((yaml_char_t *)YAML_DEFAULT_MAPPING_TAG);
-        if (!tag) goto error;
+        if (!tag) {
+            parser->error = YAML_MEMORY_ERROR;
+            goto error;
+        }
     }
 
     if (!STACK_INIT(parser, pairs, yaml_node_pair_t*)) goto error;

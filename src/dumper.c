@@ -133,7 +133,10 @@ yaml_emitter_dump(yaml_emitter_t *emitter, yaml_document_t *document)
 
     emitter->anchors = (yaml_anchors_t*)yaml_malloc(sizeof(*(emitter->anchors))
             * (document->nodes.top - document->nodes.start));
-    if (!emitter->anchors) goto error;
+    if (!emitter->anchors) {
+        emitter->error = YAML_MEMORY_ERROR;
+        goto error;
+    }
     memset(emitter->anchors, 0, sizeof(*(emitter->anchors))
             * (document->nodes.top - document->nodes.start));
 
@@ -245,11 +248,14 @@ yaml_emitter_anchor_node(yaml_emitter_t *emitter, int index)
 #define ANCHOR_TEMPLATE_LENGTH  16
 
 static yaml_char_t *
-yaml_emitter_generate_anchor(SHIM(yaml_emitter_t *emitter), int anchor_id)
+yaml_emitter_generate_anchor(yaml_emitter_t *emitter, int anchor_id)
 {
     yaml_char_t *anchor = YAML_MALLOC(ANCHOR_TEMPLATE_LENGTH);
 
-    if (!anchor) return NULL;
+    if (!anchor) {
+        emitter->error = YAML_MEMORY_ERROR;
+        return NULL;
+    }
 
     sprintf((char *)anchor, ANCHOR_TEMPLATE, anchor_id);
 

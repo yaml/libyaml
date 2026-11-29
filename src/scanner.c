@@ -2419,7 +2419,10 @@ yaml_parser_scan_tag(yaml_parser_t *parser, yaml_token_t *token)
         /* Set the handle to '' */
 
         handle = YAML_MALLOC(1);
-        if (!handle) goto error;
+        if (!handle) {
+            parser->error = YAML_MEMORY_ERROR;
+            goto error;
+        }
         handle[0] = '\0';
 
         /* Eat '!<' */
@@ -2471,7 +2474,10 @@ yaml_parser_scan_tag(yaml_parser_t *parser, yaml_token_t *token)
 
             yaml_free(handle);
             handle = YAML_MALLOC(2);
-            if (!handle) goto error;
+            if (!handle) {
+                parser->error = YAML_MEMORY_ERROR;
+                goto error;
+            }
             handle[0] = '!';
             handle[1] = '\0';
 
