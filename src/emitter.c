@@ -2341,7 +2341,8 @@ yaml_emitter_write_folded_scalar(yaml_emitter_t *emitter,
                 if (!yaml_emitter_write_indent(emitter)) return 0;
                 leading_spaces = IS_BLANK(string);
             }
-            if (!breaks && IS_SPACE(string) && !IS_SPACE_AT(string, 1)
+            if (!breaks && !leading_spaces && IS_SPACE(string)
+                    && !IS_SPACE_AT(string, 1)
                     && emitter->column > emitter->best_width) {
                 if (!yaml_emitter_write_indent(emitter)) return 0;
                 MOVE(string);
