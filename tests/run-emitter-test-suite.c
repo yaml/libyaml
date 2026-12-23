@@ -82,8 +82,8 @@ int main(int argc, char *argv[])
 
     while (get_line(input, line)) {
         int ok;
-        char anchor[256];
-        char tag[256];
+        char anchor[1024];
+        char tag[1024];
         int implicit;
         int style;
 
@@ -223,7 +223,7 @@ char *get_tag(char *line, char *tag)
     char *end;
     if ((start = strchr(line, '<')) == NULL)
         return NULL;
-    if ((end = strchr(line, '>')) == NULL)
+    if ((end = strchr(start, '>')) == NULL)
         return NULL;
     memcpy(tag, start + 1, end - start - 1);
     tag[end - start - 1] = '\0';
