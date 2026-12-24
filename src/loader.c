@@ -26,9 +26,11 @@ yaml_parser_set_composer_error_context(yaml_parser_t *parser,
  * Alias handling.
  */
 
+struct loader_ctx;
+
 static int
 yaml_parser_register_anchor(yaml_parser_t *parser,
-        int index, yaml_char_t *anchor);
+        struct loader_ctx *ctx, int index, yaml_char_t *anchor);
 
 /*
  * Clean up functions.
@@ -44,6 +46,12 @@ struct loader_ctx {
     int *start;
     int *end;
     int *top;
+    /* Open-addressing index of parser->aliases, built once a document
+     * registers enough anchors for linear lookup to matter.  Buckets
+     * hold alias offsets + 1 (0 = empty), so reallocating the aliases
+     * stack does not invalidate the index.  NULL = use linear scan. */
+    int *anchor_buckets;
+    size_t anchor_bucket_count;
 };
 
 /*
@@ -184,7 +192,7 @@ yaml_parser_delete_aliases(yaml_parser_t *parser)
 static int
 yaml_parser_load_document(yaml_parser_t *parser, yaml_event_t *event)
 {
-    struct loader_ctx ctx = { NULL, NULL, NULL };
+    struct loader_ctx ctx = { NULL, NULL, NULL, NULL, 0 };
 
     assert(event->type == YAML_DOCUMENT_START_EVENT);
                         /* DOCUMENT-START is expected. */
@@ -201,9 +209,11 @@ yaml_parser_load_document(yaml_parser_t *parser, yaml_event_t *event)
 
     if (!STACK_INIT(parser, ctx, int*)) return 0;
     if (!yaml_parser_load_nodes(parser, &ctx)) {
+        yaml_free(ctx.anchor_buckets);
         STACK_DEL(parser, ctx);
         return 0;
     }
+    yaml_free(ctx.anchor_buckets);
     STACK_DEL(parser, ctx);
 
     return 1;
@@ -257,12 +267,123 @@ yaml_parser_load_nodes(yaml_parser_t *parser, struct loader_ctx *ctx)
 }
 
 /*
+ * Anchor index.
+ *
+ * Duplicate-anchor detection and alias resolution used to strcmp-scan
+ * every previously registered anchor, making loading a document with
+ * N anchors O(N^2) (issue #359: 100k anchors in a 1.7 MB document
+ * took over a minute).  Documents with few anchors keep the linear
+ * scan; once ANCHOR_INDEX_THRESHOLD anchors are registered, an
+ * open-addressing hash table over the aliases stack is built and
+ * maintained for the rest of the document.
+ */
+
+#define ANCHOR_INDEX_THRESHOLD 64
+
+static size_t
+yaml_anchor_hash(const yaml_char_t *anchor)
+{
+    /* FNV-1a. */
+    size_t hash = (size_t)1469598103934665603ULL;
+    while (*anchor) {
+        hash ^= (size_t)*anchor++;
+        hash *= (size_t)1099511628211ULL;
+    }
+    return hash;
+}
+
+static yaml_alias_data_t *
+yaml_parser_find_anchor(yaml_parser_t *parser, struct loader_ctx *ctx,
+        const yaml_char_t *anchor)
+{
+    yaml_alias_data_t *alias_data;
+
+    if (ctx->anchor_buckets) {
+        size_t mask = ctx->anchor_bucket_count - 1;
+        size_t slot = yaml_anchor_hash(anchor) & mask;
+        while (ctx->anchor_buckets[slot]) {
+            alias_data = parser->aliases.start
+                + (ctx->anchor_buckets[slot] - 1);
+            if (strcmp((char *)alias_data->anchor, (char *)anchor) == 0)
+                return alias_data;
+            slot = (slot + 1) & mask;
+        }
+        return NULL;
+    }
+
+    for (alias_data = parser->aliases.start;
+            alias_data != parser->aliases.top; alias_data ++) {
+        if (strcmp((char *)alias_data->anchor, (char *)anchor) == 0)
+            return alias_data;
+    }
+    return NULL;
+}
+
+static void
+yaml_anchor_index_insert(yaml_parser_t *parser, struct loader_ctx *ctx,
+        int offset)
+{
+    size_t mask = ctx->anchor_bucket_count - 1;
+    size_t slot = yaml_anchor_hash(
+            parser->aliases.start[offset].anchor) & mask;
+    while (ctx->anchor_buckets[slot])
+        slot = (slot + 1) & mask;
+    ctx->anchor_buckets[slot] = offset + 1;
+}
+
+/*
+ * Build the anchor index if the document has grown past the linear
+ * threshold, or grow it before the load factor gets too high.
+ * Returns 0 only on allocation failure.
+ */
+static int
+yaml_parser_anchor_index_ensure(yaml_parser_t *parser,
+        struct loader_ctx *ctx)
+{
+    size_t count = (size_t)(parser->aliases.top - parser->aliases.start);
+    size_t new_count;
+    int *new_buckets;
+    size_t i;
+
+    if (!ctx->anchor_buckets) {
+        if (count < ANCHOR_INDEX_THRESHOLD)
+            return 1;
+        new_count = ANCHOR_INDEX_THRESHOLD * 2;
+    }
+    else if ((count + 1) * 10 > ctx->anchor_bucket_count * 7) {
+        new_count = ctx->anchor_bucket_count * 2;
+    }
+    else {
+        return 1;
+    }
+
+    if (new_count > (size_t)-1 / sizeof(int)) {
+        parser->error = YAML_MEMORY_ERROR;
+        return 0;
+    }
+    new_buckets = (int *)yaml_malloc(new_count * sizeof(int));
+    if (!new_buckets) {
+        parser->error = YAML_MEMORY_ERROR;
+        return 0;
+    }
+    memset(new_buckets, 0, new_count * sizeof(int));
+
+    yaml_free(ctx->anchor_buckets);
+    ctx->anchor_buckets = new_buckets;
+    ctx->anchor_bucket_count = new_count;
+    for (i = 0; i < count; i ++)
+        yaml_anchor_index_insert(parser, ctx, (int)i);
+
+    return 1;
+}
+
+/*
  * Add an anchor.
  */
 
 static int
 yaml_parser_register_anchor(yaml_parser_t *parser,
-        int index, yaml_char_t *anchor)
+        struct loader_ctx *ctx, int index, yaml_char_t *anchor)
 {
     yaml_alias_data_t data;
     yaml_alias_data_t *alias_data;
@@ -273,20 +394,28 @@ yaml_parser_register_anchor(yaml_parser_t *parser,
     data.index = index;
     data.mark = parser->document->nodes.start[index-1].start_mark;
 
-    for (alias_data = parser->aliases.start;
-            alias_data != parser->aliases.top; alias_data ++) {
-        if (strcmp((char *)alias_data->anchor, (char *)anchor) == 0) {
-            yaml_free(anchor);
-            return yaml_parser_set_composer_error_context(parser,
-                    "found duplicate anchor; first occurrence",
-                    alias_data->mark, "second occurrence", data.mark);
-        }
+    if (!yaml_parser_anchor_index_ensure(parser, ctx)) {
+        yaml_free(anchor);
+        return 0;
+    }
+
+    alias_data = yaml_parser_find_anchor(parser, ctx, anchor);
+    if (alias_data) {
+        yaml_mark_t first_mark = alias_data->mark;
+        yaml_free(anchor);
+        return yaml_parser_set_composer_error_context(parser,
+                "found duplicate anchor; first occurrence",
+                first_mark, "second occurrence", data.mark);
     }
 
     if (!PUSH(parser, parser->aliases, data)) {
         yaml_free(anchor);
         return 0;
     }
+
+    if (ctx->anchor_buckets)
+        yaml_anchor_index_insert(parser, ctx,
+                (int)(parser->aliases.top - parser->aliases.start) - 1);
 
     return 1;
 }
@@ -354,12 +483,11 @@ yaml_parser_load_alias(yaml_parser_t *parser, yaml_event_t *event,
     yaml_char_t *anchor = event->data.alias.anchor;
     yaml_alias_data_t *alias_data;
 
-    for (alias_data = parser->aliases.start;
-            alias_data != parser->aliases.top; alias_data ++) {
-        if (strcmp((char *)alias_data->anchor, (char *)anchor) == 0) {
-            yaml_free(anchor);
-            return yaml_parser_load_node_add(parser, ctx, alias_data->index);
-        }
+    alias_data = yaml_parser_find_anchor(parser, ctx, anchor);
+    if (alias_data) {
+        int index = alias_data->index;
+        yaml_free(anchor);
+        return yaml_parser_load_node_add(parser, ctx, index);
     }
 
     yaml_free(anchor);
@@ -395,7 +523,7 @@ yaml_parser_load_scalar(yaml_parser_t *parser, yaml_event_t *event,
 
     index = parser->document->nodes.top - parser->document->nodes.start;
 
-    if (!yaml_parser_register_anchor(parser, index,
+    if (!yaml_parser_register_anchor(parser, ctx, index,
                 event->data.scalar.anchor)) return 0;
 
     return yaml_parser_load_node_add(parser, ctx, index);
@@ -442,7 +570,7 @@ yaml_parser_load_sequence(yaml_parser_t *parser, yaml_event_t *event,
 
     index = parser->document->nodes.top - parser->document->nodes.start;
 
-    if (!yaml_parser_register_anchor(parser, index,
+    if (!yaml_parser_register_anchor(parser, ctx, index,
                 event->data.sequence_start.anchor)) return 0;
 
     if (!yaml_parser_load_node_add(parser, ctx, index)) return 0;
@@ -510,7 +638,7 @@ yaml_parser_load_mapping(yaml_parser_t *parser, yaml_event_t *event,
 
     index = parser->document->nodes.top - parser->document->nodes.start;
 
-    if (!yaml_parser_register_anchor(parser, index,
+    if (!yaml_parser_register_anchor(parser, ctx, index,
                 event->data.mapping_start.anchor)) return 0;
 
     if (!yaml_parser_load_node_add(parser, ctx, index)) return 0;
