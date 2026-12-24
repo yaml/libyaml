@@ -2691,6 +2691,10 @@ yaml_parser_scan_uri_escapes(yaml_parser_t *parser, int directive,
         yaml_mark_t start_mark, yaml_string_t *string)
 {
     int width = 0;
+    int code_length = 0;
+    unsigned int value = 0;
+    yaml_char_t octets[4];
+    int i;
 
     /* Decode the required number of characters. */
 
@@ -2727,6 +2731,11 @@ yaml_parser_scan_uri_escapes(yaml_parser_t *parser, int directive,
                         "while parsing a %TAG directive" : "while parsing a tag",
                         start_mark, "found an incorrect leading UTF-8 octet");
             }
+            code_length = width;
+            value = (octet & 0x80) == 0x00 ? octet & 0x7F :
+                    (octet & 0xE0) == 0xC0 ? octet & 0x1F :
+                    (octet & 0xF0) == 0xE0 ? octet & 0x0F :
+                    octet & 0x07;
         }
         else
         {
@@ -2737,16 +2746,48 @@ yaml_parser_scan_uri_escapes(yaml_parser_t *parser, int directive,
                         "while parsing a %TAG directive" : "while parsing a tag",
                         start_mark, "found an incorrect trailing UTF-8 octet");
             }
+
+            /* Decode the octet. */
+
+            value = (value << 6) + (octet & 0x3F);
         }
 
-        /* Copy the octet and move the pointers. */
+        /* Remember the octet and move the pointers. */
 
-        *(string->pointer++) = octet;
+        octets[code_length - width] = octet;
         SKIP(parser);
         SKIP(parser);
         SKIP(parser);
 
     } while (--width);
+
+    /*
+     * Check the decoded character using the same rules as the reader, so that
+     * an escape sequence cannot introduce a character that is not allowed in
+     * the input stream (NUL, other control characters, overlong encodings,
+     * surrogates or values beyond U+10FFFF).
+     */
+
+    if (!((code_length == 1) ||
+                (code_length == 2 && value >= 0x80) ||
+                (code_length == 3 && value >= 0x800) ||
+                (code_length == 4 && value >= 0x10000))
+            || (value >= 0xD800 && value <= 0xDFFF) || value > 0x10FFFF
+            || !(value == 0x09 || value == 0x0A || value == 0x0D
+                || (value >= 0x20 && value <= 0x7E)
+                || (value == 0x85) || (value >= 0xA0 && value <= 0xD7FF)
+                || (value >= 0xE000 && value <= 0xFFFD)
+                || (value >= 0x10000 && value <= 0x10FFFF))) {
+        return yaml_parser_set_scanner_error(parser, directive ?
+                "while parsing a %TAG directive" : "while parsing a tag",
+                start_mark, "found an invalid Unicode character");
+    }
+
+    /* Copy the octets. */
+
+    for (i = 0; i < code_length; i ++) {
+        *(string->pointer++) = octets[i];
+    }
 
     return 1;
 }
