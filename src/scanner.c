@@ -2714,6 +2714,13 @@ yaml_parser_scan_uri_escapes(yaml_parser_t *parser, int directive,
 
         octet = (AS_HEX_AT(parser->buffer, 1) << 4) + AS_HEX_AT(parser->buffer, 2);
 
+        /* A decoded NUL would truncate the tag for C-string consumers. */
+        if (!octet) {
+            return yaml_parser_set_scanner_error(parser, directive ?
+                    "while parsing a %TAG directive" : "while parsing a tag",
+                    start_mark, "found a NUL character in a tag URI");
+        }
+
         /* If it is the leading octet, determine the length of the UTF-8 sequence. */
 
         if (!width)
