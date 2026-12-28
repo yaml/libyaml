@@ -22,8 +22,12 @@ If you checked the source code from the Git repository, run
 Required packages:
 
 - autoconf
+- automake
+- a C compiler (such as GCC or Clang)
 - libtool
 - make
+
+Depending on your distribution, some of these packages may already be installed as dependencies of the others.
 
 For more information, check the [LibYAML
 homepage](https://github.com/yaml/libyaml).
