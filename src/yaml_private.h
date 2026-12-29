@@ -152,7 +152,7 @@ yaml_string_join(
 
 #define CLEAR(context,string)                                                   \
     ((string).pointer = (string).start,                                         \
-     memset((string).start, 0, (string).end-(string).start))
+     memset((string).start, 0, 1))
 
 #define JOIN(context,string_a,string_b)                                         \
     ((yaml_string_join(&(string_a).start, &(string_a).pointer,                  \
