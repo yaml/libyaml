@@ -1945,8 +1945,10 @@ yaml_parser_scan_to_next_token(yaml_parser_t *parser)
 
         if (!CACHE(parser, 1)) return 0;
 
-        if (parser->mark.column == 0 && IS_BOM(parser->buffer))
+        if (parser->mark.column == 0 && IS_BOM(parser->buffer)) {
             SKIP(parser);
+            parser->mark.column = 0;    /* the BOM is not content */
+        }
 
         /*
          * Eat whitespaces.
